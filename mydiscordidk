@@ -1,0 +1,1606 @@
+from keep_alive import keep_alive
+keep_alive()
+import discord
+from discord.ext import commands
+from discord import app_commands
+from discord.ui import Button, View, Modal, TextInput, Select
+import json
+import os
+import random
+import asyncio
+from datetime import datetime, timedelta
+from io import BytesIO
+from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps
+import aiohttp
+import math
+import traceback
+
+# ===== التوكن =====
+TOKEN = "MTQ3NjU0NjE5MDgzMjA0MjA2NA.Gl7DJm.2ODVUvnl3TBkvFMcNHCRG7zXA6L0Y-_NdTz3Is"
+
+# ===== قواعد البيانات =====
+DATA_FILE = 'user_data.json'
+CONFIG_FILE = 'bot_config.json'
+GUILD_CONFIG_FILE = 'guild_config.json'
+WARNINGS_FILE = 'warnings_data.json'
+
+# إعدادات الشوب
+SHOP_ITEMS = {
+    "double_xp": {
+        "1h": {"price": 270, "duration": 1},
+        "3h": {"price": 630, "duration": 3},
+        "6h": {"price": 990, "duration": 6},
+        "12h": {"price": 1440, "duration": 12},
+        "24h": {"price": 1980, "duration": 24},
+        "1w": {"price": 9000, "duration": 168}
+    },
+    "rank_color": {"price": 1000}
+}
+
+DEFAULT_CONFIG = {
+    "xp_cooldown": 30,
+    "xp_min": 10,
+    "xp_max": 15,
+    "level_up_credits": 50
+}
+
+# ===== دوال تحميل وحفظ البيانات =====
+def load_data():
+    if os.path.exists(DATA_FILE):
+        with open(DATA_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return {}
+
+def save_data(data):
+    with open(DATA_FILE, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=4, ensure_ascii=False)
+
+def load_config():
+    if os.path.exists(CONFIG_FILE):
+        with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return DEFAULT_CONFIG.copy()
+
+def save_config(cfg):
+    with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, indent=4, ensure_ascii=False)
+
+def load_guild_config():
+    if os.path.exists(GUILD_CONFIG_FILE):
+        with open(GUILD_CONFIG_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return {}
+
+def save_guild_config(cfg):
+    with open(GUILD_CONFIG_FILE, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, indent=4, ensure_ascii=False)
+
+def load_warnings():
+    if os.path.exists(WARNINGS_FILE):
+        with open(WARNINGS_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return {}
+
+def save_warnings(data):
+    with open(WARNINGS_FILE, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=4, ensure_ascii=False)
+
+# ===== دوال المساعدة =====
+def is_level_enabled(guild_id):
+    cfg = load_guild_config()
+    return cfg.get(str(guild_id), {}).get("level_enabled", False)
+
+def set_level_enabled(guild_id, enabled):
+    cfg = load_guild_config()
+    if str(guild_id) not in cfg:
+        cfg[str(guild_id)] = {}
+    cfg[str(guild_id)]["level_enabled"] = enabled
+    save_guild_config(cfg)
+
+user_data = load_data()
+bot_config = load_config()
+warnings_data = load_warnings()
+
+def get_user_data(user_id):
+    if str(user_id) not in user_data:
+        user_data[str(user_id)] = {
+            "xp": 0,
+            "level": 1,
+            "credits": 100,
+            "rank_color": "#DC143C",
+            "double_xp_until": None,
+            "warnings": 0,
+            "muted_until": None,
+            "dm_muted": False,
+            "last_xp_time": 0
+        }
+        save_data(user_data)
+    return user_data[str(user_id)]
+
+def add_warning(user_id, guild_id, reason, moderator):
+    if str(user_id) not in warnings_data:
+        warnings_data[str(user_id)] = []
+    
+    warning = {
+        "guild_id": str(guild_id),
+        "reason": reason,
+        "moderator": moderator,
+        "date": datetime.now().isoformat(),
+        "number": len(warnings_data[str(user_id)]) + 1
+    }
+    warnings_data[str(user_id)].append(warning)
+    save_warnings(warnings_data)
+    return warning["number"]
+
+def get_user_warnings(user_id):
+    return warnings_data.get(str(user_id), [])
+
+def clear_warnings(user_id):
+    if str(user_id) in warnings_data:
+        warnings_data[str(user_id)] = []
+        save_warnings(warnings_data)
+
+def has_double_xp(user_id):
+    user = get_user_data(user_id)
+    if user.get("double_xp_until"):
+        try:
+            if datetime.now() < datetime.fromisoformat(user["double_xp_until"]):
+                return True
+        except:
+            pass
+        user["double_xp_until"] = None
+        save_data(user_data)
+    return False
+
+def is_muted(user_id):
+    user = get_user_data(user_id)
+    if user.get("muted_until"):
+        try:
+            if datetime.now() < datetime.fromisoformat(user["muted_until"]):
+                return True
+        except:
+            pass
+        user["muted_until"] = None
+        save_data(user_data)
+    return False
+
+def get_rank(user_id, guild):
+    all_users = []
+    for uid, data in user_data.items():
+        try:
+            member = guild.get_member(int(uid))
+            if member and not member.bot:
+                all_users.append((uid, data["xp"]))
+        except:
+            pass
+    
+    all_users.sort(key=lambda x: x[1], reverse=True)
+    
+    for i, (uid, xp) in enumerate(all_users, 1):
+        if uid == str(user_id):
+            return i, len(all_users)
+    
+    return len(all_users) + 1, len(all_users)
+
+def hex_to_rgb(hex_color):
+    hex_color = hex_color.lstrip('#')
+    try:
+        return tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
+    except:
+        return (220, 20, 60)
+
+def get_level_rewards(level):
+    base_credits = 50
+    milestone_levels = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50]
+    
+    if level in milestone_levels:
+        bonus = 100
+        features = []
+        if level >= 5:
+            features.append("• Add reactions to messages")
+        if level >= 10:
+            features.append("• Send voice messages")
+        if level >= 15:
+            features.append("• Send GIFs and pictures")
+        if level >= 20:
+            features.append("• Create threads")
+        if level >= 25:
+            features.append("• Use emojis from other servers")
+        if level >= 30:
+            features.append("• Use stickers from other servers")
+        if level >= 35:
+            features.append("• Create polls")
+        if level >= 40:
+            features.append("• Priority support")
+        if level >= 45:
+            features.append("• Custom role color")
+        if level >= 50:
+            features.append("• VIP status")
+        return base_credits, bonus, features, True
+    
+    return base_credits, 0, [], False
+
+async def check_and_give_level_roles(member, level):
+    level_roles = {
+        5: "Level 5",
+        10: "Level 10",
+        15: "Level 15",
+        20: "Level 20",
+        25: "Level 25",
+        30: "Level 30",
+        35: "Level 35",
+        40: "Level 40",
+        45: "Level 45",
+        50: "Level 50"
+    }
+    
+    for lvl, role_name in level_roles.items():
+        if level >= lvl:
+            role = discord.utils.get(member.guild.roles, name=role_name)
+            if role and role not in member.roles:
+                try:
+                    await member.add_roles(role)
+                    return role_name
+                except:
+                    pass
+    return None
+
+# ===== إنشاء صورة الرانك (مضاعفة الحجم وجودة عالية) =====
+async def create_rank_card(user, member, guild):
+    # مقاس كبير جداً للصورة (2000x800)
+    width, height = 2000, 800
+    accent_color = hex_to_rgb(user.get("rank_color", "#DC143C"))
+    
+    # إنشاء صورة بخلفية داكنة
+    img = Image.new('RGB', (width, height), (30, 30, 35))
+    draw = ImageDraw.Draw(img)
+    
+    # رسم إطار مزخرف
+    draw.rounded_rectangle([20, 20, width-20, height-20], radius=50, fill=(40, 40, 45), outline=accent_color, width=5)
+    
+    # منطقة الصورة الشخصية
+    avatar_size = 200
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(str(member.display_avatar.url)) as resp:
+                avatar_data = await resp.read()
+                avatar = Image.open(BytesIO(avatar_data)).convert('RGBA')
+                avatar = avatar.resize((avatar_size, avatar_size), Image.Resampling.LANCZOS)
+                
+                # قص الصورة بشكل دائري
+                mask = Image.new('L', (avatar_size, avatar_size), 0)
+                mask_draw = ImageDraw.Draw(mask)
+                mask_draw.ellipse([0, 0, avatar_size, avatar_size], fill=255)
+                
+                # إطار للصورة
+                border_size = 8
+                draw.ellipse([50-border_size, 50-border_size, 50+avatar_size+border_size, 50+avatar_size+border_size], 
+                            fill=accent_color, outline=(255,255,255), width=3)
+                
+                img.paste(avatar, (50, 50), mask)
+    except Exception as e:
+        print(f"خطأ في تحميل الصورة: {e}")
+        draw.ellipse([50, 50, 50+avatar_size, 50+avatar_size], fill=accent_color)
+    
+    # تحميل الخطوط (بحجم كبير)
+    try:
+        # محاولة استخدام خطوط النظام
+        font_large = ImageFont.truetype("arial.ttf", 80)
+        font_medium = ImageFont.truetype("arial.ttf", 50)
+        font_small = ImageFont.truetype("arial.ttf", 40)
+        font_stats = ImageFont.truetype("arial.ttf", 70)
+    except:
+        font_large = ImageFont.load_default()
+        font_medium = ImageFont.load_default()
+        font_small = ImageFont.load_default()
+        font_stats = ImageFont.load_default()
+    
+    # اسم المستخدم
+    username = member.display_name
+    if len(username) > 20:
+        username = username[:17] + "..."
+    draw.text((280, 70), username, fill=(255, 255, 255), font=font_large)
+    
+    # الرتبة
+    rank, total = get_rank(member.id, guild)
+    draw.text((280, 160), f"#{rank} Rank", fill=(180, 180, 180), font=font_medium)
+    
+    # مستوى و XP
+    level = user["level"]
+    xp_current = user["xp"] % 100
+    xp_total = user["xp"]
+    draw.text((280, 230), f"Level {level}  |  {xp_current}/100 XP", fill=(200, 200, 200), font=font_medium)
+    
+    # شريط التقدم
+    bar_x, bar_y = 280, 320
+    bar_width = 1000
+    bar_height = 40
+    
+    # خلفية الشريط
+    draw.rounded_rectangle([bar_x, bar_y, bar_x+bar_width, bar_y+bar_height], radius=20, fill=(60, 60, 65))
+    
+    # الجزء الممتلئ
+    fill_width = int((xp_current / 100) * bar_width)
+    if fill_width > 0:
+        draw.rounded_rectangle([bar_x, bar_y, bar_x+fill_width, bar_y+bar_height], radius=20, fill=accent_color)
+    
+    # نسبة التقدم
+    percentage = f"{int((xp_current/100)*100)}%"
+    draw.text((bar_x + bar_width//2 - 30, bar_y + 5), percentage, fill=(255, 255, 255), font=font_small)
+    
+    # Double XP
+    if has_double_xp(member.id):
+        draw.rounded_rectangle([1400, 70, 1850, 150], radius=25, fill=(80, 200, 80))
+        draw.text((1450, 95), "⚡ DOUBLE XP ON", fill=(0, 0, 0), font=font_small)
+    else:
+        draw.rounded_rectangle([1400, 70, 1850, 150], radius=25, fill=(100, 100, 100))
+        draw.text((1450, 95), "⚡ DOUBLE XP OFF", fill=(200, 200, 200), font=font_small)
+    
+    # الإحصائيات
+    stats_y = 450
+    stats = [
+        ("LEVEL", str(level)),
+        ("TOTAL XP", f"{xp_total}"),
+        ("CREDITS", f"{user['credits']}"),
+        ("WARNINGS", f"{user['warnings']}/4")
+    ]
+    
+    for i, (label, value) in enumerate(stats):
+        x = 50 + (i * 300)
+        draw.rounded_rectangle([x, stats_y, x+250, stats_y+120], radius=20, fill=accent_color)
+        draw.text((x+20, stats_y+20), label, fill=(255, 255, 255), font=font_small)
+        draw.text((x+20, stats_y+60), value, fill=(255, 255, 255), font=font_stats)
+    
+    # توقيع البوت
+    draw.text((width//2 - 150, height-50), "Discord Level System", fill=(100, 100, 100), font=font_small)
+    
+    # حفظ الصورة
+    buffer = BytesIO()
+    img.save(buffer, format='PNG', quality=95)
+    buffer.seek(0)
+    return buffer
+
+# ===== إعدادات البوت =====
+intents = discord.Intents.default()
+intents.message_content = True
+intents.members = True
+
+class MyBot(commands.Bot):
+    def __init__(self):
+        super().__init__(command_prefix=".", intents=intents, help_command=None)
+        self.spam_tracker = {}
+        self.processed_messages = set()
+    
+    async def setup_hook(self):
+        print("⏳ جاري تسجيل الأوامر...")
+        # مسح الأوامر القديمة
+        self.tree.clear_commands(guild=None)
+        await self.tree.sync()
+        
+        for guild in self.guilds:
+            try:
+                self.tree.clear_commands(guild=guild)
+                self.tree.copy_global_to(guild=guild)
+                synced = await self.tree.sync(guild=guild)
+                print(f"✅ {guild.name}: {len(synced)} أمر")
+            except Exception as e:
+                print(f"❌ {guild.name}: {e}")
+    
+    async def on_ready(self):
+        print(f'🤖 البوت شغال: {self.user}')
+        print(f'📊 في {len(self.guilds)} سيرفر')
+        await self.change_presence(activity=discord.Game(name=".help | Level System"))
+        
+        # تنظيف الرسائل المعالجة كل ساعة
+        while True:
+            await asyncio.sleep(3600)
+            self.processed_messages.clear()
+
+bot = MyBot()
+
+# ===== نظام مكافحة السبام =====
+async def check_spam(message):
+    user_id = message.author.id
+    now = datetime.now().timestamp()
+    
+    if user_id not in bot.spam_tracker:
+        bot.spam_tracker[user_id] = []
+    
+    bot.spam_tracker[user_id].append(now)
+    bot.spam_tracker[user_id] = [t for t in bot.spam_tracker[user_id] if now - t < 5]
+    
+    if len(bot.spam_tracker[user_id]) >= 4:
+        try:
+            await message.author.timeout(timedelta(minutes=3), reason="Spam detected")
+            await message.channel.send(f"🛑 {message.author.mention} ممنوع السبام! تم اعطاء تايم اوت 3 دقائق")
+        except:
+            pass
+        return True
+    return False
+
+# ===== نظام XP (معدل بالكامل) =====
+@bot.event
+async def on_message(message):
+    # منع البوتات
+    if message.author.bot:
+        return
+    
+    # منع معالجة الرسالة مرتين
+    message_id = f"{message.author.id}-{message.id}"
+    if message_id in bot.processed_messages:
+        return
+    bot.processed_messages.add(message_id)
+    
+    # التحقق من الميوت
+    if is_muted(message.author.id):
+        return
+    
+    # التحقق من السبام
+    if await check_spam(message):
+        return
+    
+    # نظام الـ XP
+    if message.guild and is_level_enabled(message.guild.id):
+        user_id = str(message.author.id)
+        user = get_user_data(user_id)
+        now = datetime.now().timestamp()
+        
+        cooldown = bot_config.get("xp_cooldown", 30)
+        last_xp = user.get("last_xp_time", 0)
+        
+        if now - last_xp >= cooldown:
+            xp_min = bot_config.get("xp_min", 10)
+            xp_max = bot_config.get("xp_max", 15)
+            xp_gain = random.randint(xp_min, xp_max)
+            
+            if has_double_xp(message.author.id):
+                xp_gain *= 2
+            
+            old_level = user["level"]
+            user["xp"] += xp_gain
+            user["level"] = (user["xp"] // 100) + 1
+            user["last_xp_time"] = now
+            
+            if user["level"] > old_level:
+                base_credits, bonus, features, is_milestone = get_level_rewards(user["level"])
+                user["credits"] += base_credits + bonus
+                
+                new_role = await check_and_give_level_roles(message.author, user["level"])
+                
+                # رسالة Level Up مبسطة
+                if not user.get("dm_muted"):
+                    try:
+                        await message.author.send(f"🎉 مبروك! وصلت للمستوى **{user['level']}** في **{message.guild.name}**!")
+                    except:
+                        pass
+            
+            save_data(user_data)
+    
+    # معالجة الأوامر (مرة واحدة)
+    await bot.process_commands(message)
+
+# ===== نظام الشوب =====
+class DoubleXPView(View):
+    def __init__(self, user_id):
+        super().__init__(timeout=60)
+        self.user_id = user_id
+    
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message("❌ هذا المتجر ليس لك!", ephemeral=True)
+            return False
+        return True
+    
+    @discord.ui.button(label="1 Hour - 270 Credits", style=discord.ButtonStyle.green, emoji="⚡")
+    async def buy_1h(self, interaction: discord.Interaction, button: Button):
+        await self.buy_double_xp(interaction, "1h")
+    
+    @discord.ui.button(label="3 Hours - 630 Credits", style=discord.ButtonStyle.green, emoji="⚡")
+    async def buy_3h(self, interaction: discord.Interaction, button: Button):
+        await self.buy_double_xp(interaction, "3h")
+    
+    @discord.ui.button(label="6 Hours - 990 Credits", style=discord.ButtonStyle.green, emoji="⚡")
+    async def buy_6h(self, interaction: discord.Interaction, button: Button):
+        await self.buy_double_xp(interaction, "6h")
+    
+    @discord.ui.button(label="12 Hours - 1440 Credits", style=discord.ButtonStyle.green, emoji="⚡", row=1)
+    async def buy_12h(self, interaction: discord.Interaction, button: Button):
+        await self.buy_double_xp(interaction, "12h")
+    
+    @discord.ui.button(label="24 Hours - 1980 Credits", style=discord.ButtonStyle.green, emoji="⚡", row=1)
+    async def buy_24h(self, interaction: discord.Interaction, button: Button):
+        await self.buy_double_xp(interaction, "24h")
+    
+    @discord.ui.button(label="1 Week - 9000 Credits", style=discord.ButtonStyle.green, emoji="⚡", row=1)
+    async def buy_1w(self, interaction: discord.Interaction, button: Button):
+        await self.buy_double_xp(interaction, "1w")
+    
+    async def buy_double_xp(self, interaction: discord.Interaction, duration_key: str):
+        user = get_user_data(interaction.user.id)
+        item = SHOP_ITEMS["double_xp"][duration_key]
+        price = item["price"]
+        hours = item["duration"]
+        
+        if user["credits"] < price:
+            await interaction.response.send_message(f"❌ رصيدك غير كافٍ! تحتاج {price} كريدت", ephemeral=True)
+            return
+        
+        user["credits"] -= price
+        
+        # حساب وقت الانتهاء
+        if user.get("double_xp_until"):
+            try:
+                current_expiry = datetime.fromisoformat(user["double_xp_until"])
+                if datetime.now() < current_expiry:
+                    new_expiry = current_expiry + timedelta(hours=hours)
+                else:
+                    new_expiry = datetime.now() + timedelta(hours=hours)
+            except:
+                new_expiry = datetime.now() + timedelta(hours=hours)
+        else:
+            new_expiry = datetime.now() + timedelta(hours=hours)
+        
+        user["double_xp_until"] = new_expiry.isoformat()
+        save_data(user_data)
+        
+        embed = discord.Embed(
+            title="✅ تم الشراء بنجاح!",
+            description=f"تم شراء **Double XP** لمدة **{hours}** ساعة",
+            color=discord.Color.green()
+        )
+        embed.add_field(name="💰 السعر", value=f"{price} كريدت", inline=True)
+        embed.add_field(name="💳 الرصيد المتبقي", value=f"{user['credits']} كريدت", inline=True)
+        embed.add_field(name="⏰ ينتهي في", value=f"<t:{int(new_expiry.timestamp())}:R>", inline=False)
+        
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+class RankColorModal(Modal, title="تغيير لون الرانك"):
+    color_input = TextInput(
+        label="أدخل اسم اللون أو الكود السداسي",
+        placeholder="مثال: red أو #FF5733",
+        required=True,
+        max_length=20
+    )
+    
+    async def on_submit(self, interaction: discord.Interaction):
+        user = get_user_data(interaction.user.id)
+        price = SHOP_ITEMS["rank_color"]["price"]
+        
+        if user["credits"] < price:
+            await interaction.response.send_message(f"❌ رصيدك غير كافٍ! تحتاج {price} كريدت", ephemeral=True)
+            return
+        
+        color = self.color_input.value.strip()
+        
+        # ألوان معروفة
+        valid_colors = {
+            "red": "#FF0000", "green": "#00FF00", "blue": "#0000FF",
+            "yellow": "#FFFF00", "purple": "#800080", "orange": "#FFA500",
+            "pink": "#FFC0CB", "cyan": "#00FFFF", "white": "#FFFFFF",
+            "black": "#000000", "gold": "#FFD700", "silver": "#C0C0C0",
+            "crimson": "#DC143C", "darkred": "#8B0000", "darkblue": "#00008B"
+        }
+        
+        if color.lower() in valid_colors:
+            hex_color = valid_colors[color.lower()]
+        elif color.startswith("#") and len(color) == 7:
+            hex_color = color
+        else:
+            await interaction.response.send_message("❌ لون غير صحيح! استخدم اسم لون أو كود سداسي مثل #FF5733", ephemeral=True)
+            return
+        
+        user["credits"] -= price
+        user["rank_color"] = hex_color
+        save_data(user_data)
+        
+        embed = discord.Embed(
+            title="✅ تم تغيير اللون!",
+            description=f"لون الرانك الجديد: **{hex_color}**",
+            color=discord.Color.from_rgb(*hex_to_rgb(hex_color))
+        )
+        embed.add_field(name="💰 السعر", value=f"{price} كريدت", inline=True)
+        embed.add_field(name="💳 الرصيد المتبقي", value=f"{user['credits']} كريدت", inline=True)
+        
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+class ShopView(View):
+    def __init__(self):
+        super().__init__(timeout=None)
+    
+    @discord.ui.button(label="⚡ Double XP", style=discord.ButtonStyle.blurple, emoji="✨")
+    async def double_xp_btn(self, interaction: discord.Interaction, button: Button):
+        user = get_user_data(interaction.user.id)
+        embed = discord.Embed(
+            title="✨ Double XP",
+            description=f"اختر المدة المناسبة\n\nرصيدك الحالي: **{user['credits']}** كريدت",
+            color=discord.Color.gold()
+        )
+        view = DoubleXPView(interaction.user.id)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+    
+    @discord.ui.button(label="🎨 لون الرانك", style=discord.ButtonStyle.blurple, emoji="🖌️")
+    async def rank_color_btn(self, interaction: discord.Interaction, button: Button):
+        modal = RankColorModal()
+        await interaction.response.send_modal(modal)
+
+# ===== نظام التيكت =====
+class TicketSelect(Select):
+    def __init__(self):
+        options = [
+            discord.SelectOption(label="استفسار عن السيرفر", description="للاستفسارات العامة", emoji="❓", value="question"),
+            discord.SelectOption(label="مساعدة / مشكلة", description="تحتاج مساعدة", emoji="🛠️", value="help"),
+            discord.SelectOption(label="تبليغ عن عضو", description="تبليغ عن مخالفة", emoji="🚨", value="report"),
+            discord.SelectOption(label="شراكة", description="طلب شراكة", emoji="🤝", value="partnership")
+        ]
+        super().__init__(placeholder="اختر نوع التذكرة", min_values=1, max_values=1, options=options)
+    
+    async def callback(self, interaction: discord.Interaction):
+        category = self.values[0]
+        guild = interaction.guild
+        user = interaction.user
+        
+        # صلاحيات القناة
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            user: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
+            guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True)
+        }
+        
+        # إضافة المشرفين
+        for role in guild.roles:
+            if role.permissions.manage_channels or role.permissions.administrator:
+                overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+        
+        # إنشاء القناة
+        channel_name = f"ticket-{user.name[:20]}-{category[:10]}"
+        channel = await guild.create_text_channel(
+            name=channel_name,
+            overwrites=overwrites,
+            category=interaction.channel.category,
+            reason=f"Ticket created by {user.name}"
+        )
+        
+        # رسالة الترحيب
+        embed = discord.Embed(
+            title=f"🎫 تذكرة - {category}",
+            description=f"مرحباً {user.mention}!\nفريق الدعم سيساعدك قريباً.",
+            color=discord.Color.blue()
+        )
+        embed.add_field(name="النوع", value=category, inline=True)
+        embed.add_field(name="المنشئ", value=user.mention, inline=True)
+        embed.set_footer(text="استخدم الزر أدناه لإغلاق التذكرة")
+        
+        # زر الإغلاق
+        close_btn = Button(label="🔒 إغلاق التذكرة", style=discord.ButtonStyle.red)
+        
+        async def close_callback(inter):
+            await inter.response.send_message("⏳ جاري إغلاق التذكرة...")
+            await asyncio.sleep(3)
+            await channel.delete()
+        
+        close_btn.callback = close_callback
+        view = View()
+        view.add_item(close_btn)
+        
+        await channel.send(content=user.mention, embed=embed, view=view)
+        await interaction.response.send_message(f"✅ تم إنشاء التذكرة: {channel.mention}", ephemeral=True)
+
+class TicketView(View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.add_item(TicketSelect())
+
+# ===== أوامر الـ Slash =====
+@bot.tree.command(name="shop", description="🛒 فتح متجر الكريدت")
+async def slash_shop(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="🛒 المتجر",
+        description="اشتري المنتجات باستخدام الكريدت",
+        color=discord.Color.blue()
+    )
+    embed.add_field(name="⚡ Double XP", value="ضعف الـ XP (270-9000 كريدت)", inline=True)
+    embed.add_field(name="🎨 لون الرانك", value="غير لون بطاقة الرانك (1000 كريدت)", inline=True)
+    embed.set_footer(text="اضغط على الأزرار أدناه للشراء")
+    
+    view = ShopView()
+    await interaction.response.send_message(embed=embed, view=view)
+
+@bot.tree.command(name="ticket", description="🎫 إعداد نظام التذاكر (للمشرفين)")
+@app_commands.checks.has_permissions(administrator=True)
+async def slash_ticket(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="🎫 نظام التذاكر",
+        description="اختر نوع التذكرة من القائمة أدناه",
+        color=discord.Color.blue()
+    )
+    embed.add_field(name="❓ استفسار", value="للاستفسارات العامة", inline=True)
+    embed.add_field(name="🛠️ مساعدة", value="للمساعدة في مشكلة", inline=True)
+    embed.add_field(name="🚨 تبليغ", value="لتبليغ عن مخالفة", inline=True)
+    embed.add_field(name="🤝 شراكة", value="لطلب شراكة", inline=True)
+    
+    view = TicketView()
+    await interaction.response.send_message(embed=embed, view=view)
+
+@bot.tree.command(name="rank", description="📊 عرض بطاقة الرتبة")
+@app_commands.describe(member="العضو (اختياري)")
+async def slash_rank(interaction: discord.Interaction, member: discord.Member = None):
+    await interaction.response.defer()
+    
+    target = member or interaction.user
+    if target.bot:
+        await interaction.followup.send("❌ البوتات ليس لها رتبة!", ephemeral=True)
+        return
+    
+    user = get_user_data(target.id)
+    
+    try:
+        img_buffer = await create_rank_card(user, target, interaction.guild)
+        file = discord.File(img_buffer, filename="rank.png")
+        
+        embed = discord.Embed(
+            title=f"📊 بطاقة رتبة {target.display_name}",
+            color=discord.Color.from_rgb(*hex_to_rgb(user.get("rank_color", "#DC143C")))
+        )
+        embed.set_image(url="attachment://rank.png")
+        embed.set_footer(text=f"طلب من {interaction.user.display_name}")
+        
+        await interaction.followup.send(embed=embed, file=file)
+    except Exception as e:
+        print(f"خطأ في الرانك: {e}")
+        traceback.print_exc()
+        await interaction.followup.send(f"📊 {target.display_name} | المستوى: {user['level']} | XP: {user['xp']}")
+
+@bot.tree.command(name="leaderboard", description="🏆 لوحة المتصدرين")
+@app_commands.describe(limit="عدد الأعضاء (5-20)")
+async def slash_leaderboard(interaction: discord.Interaction, limit: int = 10):
+    await interaction.response.defer()
+    
+    limit = max(5, min(20, limit))
+    
+    # جمع الأعضاء
+    all_users = []
+    for uid, data in user_data.items():
+        try:
+            member = interaction.guild.get_member(int(uid))
+            if member and not member.bot:
+                all_users.append((member, data))
+        except:
+            pass
+    
+    # ترتيب تنازلي
+    all_users.sort(key=lambda x: x[1]["xp"], reverse=True)
+    all_users = all_users[:limit]
+    
+    embed = discord.Embed(
+        title="🏆 لوحة المتصدرين",
+        description=f"أفضل {len(all_users)} عضو في السيرفر",
+        color=discord.Color.gold()
+    )
+    
+    for i, (member, data) in enumerate(all_users, 1):
+        medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(i, f"#{i}")
+        embed.add_field(
+            name=f"{medal} {member.display_name}",
+            value=f"المستوى {data['level']} | {data['xp']} XP | {data['credits']} 💰",
+            inline=False
+        )
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="credits", description="💰 عرض رصيد الكريدت")
+@app_commands.describe(member="العضو (اختياري)")
+async def slash_credits(interaction: discord.Interaction, member: discord.Member = None):
+    target = member or interaction.user
+    user = get_user_data(target.id)
+    
+    embed = discord.Embed(
+        title=f"💰 رصيد {target.display_name}",
+        description=f"**{user['credits']}** كريدت",
+        color=discord.Color.green()
+    )
+    embed.set_thumbnail(url=target.display_avatar.url)
+    
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="daily", description="📅 المكافأة اليومية")
+async def slash_daily(interaction: discord.Interaction):
+    await interaction.response.defer()
+    
+    user = get_user_data(interaction.user.id)
+    
+    # التحقق من آخر مكافأة (نظام بسيط)
+    last_daily = user.get("last_daily", 0)
+    now = datetime.now().timestamp()
+    
+    if now - last_daily < 86400:  # 24 ساعة
+        remaining = 86400 - (now - last_daily)
+        hours = int(remaining // 3600)
+        minutes = int((remaining % 3600) // 60)
+        await interaction.followup.send(f"⏰ يمكنك الحصول على مكافأتك بعد {hours} ساعة و {minutes} دقيقة")
+        return
+    
+    reward = random.randint(50, 200)
+    user["credits"] += reward
+    user["last_daily"] = now
+    save_data(user_data)
+    
+    embed = discord.Embed(
+        title="📅 المكافأة اليومية",
+        description=f"✅ حصلت على **{reward}** كريدت!",
+        color=discord.Color.green()
+    )
+    embed.add_field(name="💳 الرصيد الحالي", value=f"{user['credits']} كريدت", inline=False)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="warnings", description="⚠️ عرض التحذيرات")
+@app_commands.describe(member="العضو (اختياري)")
+async def slash_warnings(interaction: discord.Interaction, member: discord.Member = None):
+    await interaction.response.defer()
+    
+    target = member or interaction.user
+    user_warnings = get_user_warnings(target.id)
+    user = get_user_data(target.id)
+    
+    embed = discord.Embed(
+        title=f"⚠️ تحذيرات {target.display_name}",
+        description=f"عدد التحذيرات: **{len(user_warnings)}/4**",
+        color=discord.Color.orange()
+    )
+    embed.set_thumbnail(url=target.display_avatar.url)
+    
+    if user_warnings:
+        for i, warning in enumerate(user_warnings[-4:], 1):
+            date = datetime.fromisoformat(warning['date']).strftime("%Y-%m-%d %H:%M")
+            embed.add_field(
+                name=f"تحذير #{i}",
+                value=f"**السبب:** {warning['reason']}\n**من:** <@{warning['moderator']}>\n**التاريخ:** {date}",
+                inline=False
+            )
+    else:
+        embed.add_field(name="✅", value="لا يوجد تحذيرات", inline=False)
+    
+    await interaction.followup.send(embed=embed)
+
+# ===== أوامر الإدارة =====
+@bot.tree.command(name="level_enable", description="⚙️ تفعيل/تعطيل نظام المستويات")
+@app_commands.describe(enabled="تفعيل (True) أو تعطيل (False)")
+@app_commands.checks.has_permissions(administrator=True)
+async def slash_level_enable(interaction: discord.Interaction, enabled: bool):
+    set_level_enabled(interaction.guild.id, enabled)
+    status = "✅ تم التفعيل" if enabled else "❌ تم التعطيل"
+    
+    embed = discord.Embed(
+        title="⚙️ نظام المستويات",
+        description=f"{status} بنجاح!",
+        color=discord.Color.green() if enabled else discord.Color.red()
+    )
+    await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="give_level", description="📈 إعطاء مستويات لعضو")
+@app_commands.describe(member="العضو", levels="عدد المستويات")
+@app_commands.checks.has_permissions(administrator=True)
+async def slash_give_level(interaction: discord.Interaction, member: discord.Member, levels: int):
+    await interaction.response.defer()
+    
+    user = get_user_data(member.id)
+    old_level = user["level"]
+    user["level"] += levels
+    user["xp"] = (user["level"] - 1) * 100
+    save_data(user_data)
+    
+    await check_and_give_level_roles(member, user["level"])
+    
+    embed = discord.Embed(
+        title="📈 تم إعطاء المستويات",
+        color=discord.Color.green(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="📊 التفاصيل", value=f"المستوى القديم: `{old_level}`\nالمستوى الجديد: `{user['level']}`", inline=False)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="take_level", description="📉 خصم مستويات من عضو")
+@app_commands.describe(member="العضو", levels="عدد المستويات")
+@app_commands.checks.has_permissions(administrator=True)
+async def slash_take_level(interaction: discord.Interaction, member: discord.Member, levels: int):
+    await interaction.response.defer()
+    
+    user = get_user_data(member.id)
+    old_level = user["level"]
+    user["level"] = max(1, user["level"] - levels)
+    user["xp"] = (user["level"] - 1) * 100
+    save_data(user_data)
+    
+    embed = discord.Embed(
+        title="📉 تم خصم المستويات",
+        color=discord.Color.red(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="📊 التفاصيل", value=f"المستوى القديم: `{old_level}`\nالمستوى الجديد: `{user['level']}`", inline=False)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="give_credits", description="💰 إعطاء كريدت لعضو")
+@app_commands.describe(member="العضو", amount="الكمية")
+@app_commands.checks.has_permissions(administrator=True)
+async def slash_give_credits(interaction: discord.Interaction, member: discord.Member, amount: int):
+    await interaction.response.defer()
+    
+    user = get_user_data(member.id)
+    user["credits"] += amount
+    save_data(user_data)
+    
+    embed = discord.Embed(
+        title="💰 تم إعطاء الكريدت",
+        color=discord.Color.green(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="💵 الكمية", value=f"`{amount}` كريدت", inline=True)
+    embed.add_field(name="💳 الرصيد الجديد", value=f"`{user['credits']}` كريدت", inline=True)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="take_credits", description="💰 خصم كريدت من عضو")
+@app_commands.describe(member="العضو", amount="الكمية")
+@app_commands.checks.has_permissions(administrator=True)
+async def slash_take_credits(interaction: discord.Interaction, member: discord.Member, amount: int):
+    await interaction.response.defer()
+    
+    user = get_user_data(member.id)
+    old_credits = user["credits"]
+    user["credits"] = max(0, user["credits"] - amount)
+    save_data(user_data)
+    
+    embed = discord.Embed(
+        title="💰 تم خصم الكريدت",
+        color=discord.Color.red(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="💵 المبلغ المخصوم", value=f"`{amount}` كريدت", inline=True)
+    embed.add_field(name="💳 الرصيد", value=f"السابق: `{old_credits}`\nالجديد: `{user['credits']}`", inline=True)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="warn", description="⚠️ تحذير عضو")
+@app_commands.describe(member="العضو", reason="السبب")
+@app_commands.checks.has_permissions(kick_members=True)
+async def slash_warn(interaction: discord.Interaction, member: discord.Member, reason: str = "لا يوجد سبب"):
+    await interaction.response.defer()
+    
+    if member.top_role >= interaction.user.top_role:
+        await interaction.followup.send("❌ لا يمكن تحذير عضو أعلى منك!", ephemeral=True)
+        return
+    
+    user = get_user_data(member.id)
+    user["warnings"] += 1
+    add_warning(member.id, interaction.guild.id, reason, interaction.user.id)
+    
+    punishment = None
+    if user["warnings"] == 2:
+        await member.timeout(timedelta(minutes=10), reason="وصول لتحذيرين")
+        punishment = "⏱️ تايم اوت 10 دقائق"
+    elif user["warnings"] == 3:
+        await member.timeout(timedelta(minutes=30), reason="وصول لـ 3 تحذيرات")
+        punishment = "⏱️ تايم اوت 30 دقيقة"
+    elif user["warnings"] >= 4:
+        user["level"] = 1
+        user["xp"] = 0
+        user["warnings"] = 0
+        clear_warnings(member.id)
+        punishment = "🔄 تصفير المستوى والتحذيرات"
+    
+    save_data(user_data)
+    
+    embed = discord.Embed(
+        title="⚠️ تحذير جديد",
+        color=discord.Color.orange(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="📝 السبب", value=reason, inline=False)
+    embed.add_field(name="🔢 التحذيرات", value=f"`{user['warnings']}/4`", inline=True)
+    if punishment:
+        embed.add_field(name="⛔ العقوبة", value=punishment, inline=False)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="unwarn", description="✅ إزالة تحذير من عضو")
+@app_commands.describe(member="العضو")
+@app_commands.checks.has_permissions(kick_members=True)
+async def slash_unwarn(interaction: discord.Interaction, member: discord.Member):
+    await interaction.response.defer()
+    
+    user = get_user_data(member.id)
+    
+    if user["warnings"] > 0:
+        user["warnings"] -= 1
+        save_data(user_data)
+        
+        embed = discord.Embed(
+            title="✅ تم إزالة تحذير",
+            color=discord.Color.green(),
+            timestamp=datetime.now()
+        )
+        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+        embed.add_field(name="🔢 التحذيرات الحالية", value=f"`{user['warnings']}/4`", inline=False)
+        
+        await interaction.followup.send(embed=embed)
+    else:
+        await interaction.followup.send(f"❌ {member.mention} ليس لديه تحذيرات!")
+
+@bot.tree.command(name="timeout", description="⏱️ تايم اوت لعضو")
+@app_commands.describe(member="العضو", minutes="الدقائق", reason="السبب")
+@app_commands.checks.has_permissions(moderate_members=True)
+async def slash_timeout(interaction: discord.Interaction, member: discord.Member, minutes: int, reason: str = "لا يوجد سبب"):
+    await interaction.response.defer()
+    
+    if member.top_role >= interaction.user.top_role:
+        await interaction.followup.send("❌ لا يمكن عمل تايم اوت لعضو أعلى منك!", ephemeral=True)
+        return
+    
+    await member.timeout(timedelta(minutes=minutes), reason=reason)
+    
+    embed = discord.Embed(
+        title="⏱️ تايم اوت",
+        color=discord.Color.orange(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="⏰ المدة", value=f"`{minutes}` دقيقة", inline=True)
+    embed.add_field(name="📝 السبب", value=reason, inline=False)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="untimeout", description="✅ فك التايم اوت")
+@app_commands.describe(member="العضو")
+@app_commands.checks.has_permissions(moderate_members=True)
+async def slash_untimeout(interaction: discord.Interaction, member: discord.Member):
+    await interaction.response.defer()
+    
+    await member.timeout(None)
+    
+    embed = discord.Embed(
+        title="✅ تم فك التايم اوت",
+        color=discord.Color.green(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="kick", description="👢 طرد عضو")
+@app_commands.describe(member="العضو", reason="السبب")
+@app_commands.checks.has_permissions(kick_members=True)
+async def slash_kick(interaction: discord.Interaction, member: discord.Member, reason: str = "لا يوجد سبب"):
+    await interaction.response.defer()
+    
+    if member.top_role >= interaction.user.top_role:
+        await interaction.followup.send("❌ لا يمكن طرد عضو أعلى منك!", ephemeral=True)
+        return
+    
+    await member.kick(reason=reason)
+    
+    embed = discord.Embed(
+        title="👢 تم الطرد",
+        color=discord.Color.orange(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="📝 السبب", value=reason, inline=False)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="ban", description="🔨 حظر عضو")
+@app_commands.describe(member="العضو", reason="السبب")
+@app_commands.checks.has_permissions(ban_members=True)
+async def slash_ban(interaction: discord.Interaction, member: discord.Member, reason: str = "لا يوجد سبب"):
+    await interaction.response.defer()
+    
+    if member.top_role >= interaction.user.top_role:
+        await interaction.followup.send("❌ لا يمكن حظر عضو أعلى منك!", ephemeral=True)
+        return
+    
+    await member.ban(reason=reason)
+    
+    embed = discord.Embed(
+        title="🔨 تم الحظر",
+        color=discord.Color.red(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="📝 السبب", value=reason, inline=False)
+    
+    await interaction.followup.send(embed=embed)
+
+@bot.tree.command(name="unban", description="✅ فك الحظر")
+@app_commands.describe(user_id="رقم العضو")
+@app_commands.checks.has_permissions(ban_members=True)
+async def slash_unban(interaction: discord.Interaction, user_id: str):
+    await interaction.response.defer()
+    
+    try:
+        user = await bot.fetch_user(int(user_id))
+        await interaction.guild.unban(user)
+        
+        embed = discord.Embed(
+            title="✅ تم فك الحظر",
+            description=f"تم فك حظر **{user.name}**",
+            color=discord.Color.green(),
+            timestamp=datetime.now()
+        )
+        await interaction.followup.send(embed=embed)
+    except Exception as e:
+        await interaction.followup.send(f"❌ خطأ: {e}")
+
+@bot.tree.command(name="role", description="🎭 إضافة/إزالة رول")
+@app_commands.describe(member="العضو", role="الرول")
+@app_commands.checks.has_permissions(manage_roles=True)
+async def slash_role(interaction: discord.Interaction, member: discord.Member, role: discord.Role):
+    await interaction.response.defer()
+    
+    if role in member.roles:
+        await member.remove_roles(role)
+        action = "إزالة"
+        color = discord.Color.red()
+    else:
+        await member.add_roles(role)
+        action = "إضافة"
+        color = discord.Color.green()
+    
+    embed = discord.Embed(
+        title=f"🎭 {action} الرول",
+        color=color,
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="🎭 الرول", value=role.mention, inline=True)
+    
+    await interaction.followup.send(embed=embed)
+
+# ===== أوامر البادئة (Prefix) =====
+@bot.command(name="help")
+async def cmd_help(ctx):
+    embed = discord.Embed(
+        title="📚 قائمة الأوامر",
+        description="**بادئة الأوامر:** `.`\nاستخدم / للأوامر السريعة",
+        color=discord.Color.blue()
+    )
+    
+    embed.add_field(
+        name="👤 أوامر عامة",
+        value="• `.rank [عضو]` - عرض بطاقة الرتبة\n• `.credits [عضو]` - عرض الرصيد\n• `.daily` - المكافأة اليومية",
+        inline=False
+    )
+    
+    embed.add_field(
+        name="🛒 المتجر",
+        value="• `.shop` - فتح المتجر\n• `/shop` - المتجر بالأوامر السريعة",
+        inline=False
+    )
+    
+    embed.add_field(
+        name="⚠️ التحذيرات",
+        value="• `.warnings [عضو]` - عرض التحذيرات\n• `.warn @عضو سبب` - تحذير عضو (مشرف)",
+        inline=False
+    )
+    
+    embed.add_field(
+        name="👮 أوامر الإدارة",
+        value="• `.clear عدد` - مسح الرسائل\n• `.timeout @عضو دقائق سبب` - تايم اوت\n• `.kick @عضو سبب` - طرد\n• `.ban @عضو سبب` - حظر\n• `.role @عضو @رول` - إدارة الرتب",
+        inline=False
+    )
+    
+    embed.add_field(
+        name="⚙️ إعدادات",
+        value="• `.level_enable True/False` - تفعيل/تعطيل المستويات\n• `.sync` - مزامنة الأوامر (للمالك)",
+        inline=False
+    )
+    
+    embed.set_footer(text=f"طلب من {ctx.author.display_name}")
+    await ctx.send(embed=embed)
+
+@bot.command(name="rank")
+async def cmd_rank(ctx, member: discord.Member = None):
+    target = member or ctx.author
+    if target.bot:
+        await ctx.send("❌ البوتات ليس لها رتبة!")
+        return
+    
+    user = get_user_data(target.id)
+    
+    try:
+        async with ctx.typing():
+            img_buffer = await create_rank_card(user, target, ctx.guild)
+            file = discord.File(img_buffer, filename="rank.png")
+            
+            embed = discord.Embed(
+                title=f"📊 بطاقة رتبة {target.display_name}",
+                color=discord.Color.from_rgb(*hex_to_rgb(user.get("rank_color", "#DC143C")))
+            )
+            embed.set_image(url="attachment://rank.png")
+            embed.set_footer(text=f"طلب من {ctx.author.display_name}")
+            
+            await ctx.send(embed=embed, file=file)
+    except Exception as e:
+        print(f"خطأ في الرانك: {e}")
+        await ctx.send(f"📊 {target.display_name} | المستوى: {user['level']} | XP: {user['xp']}")
+
+@bot.command(name="credits")
+async def cmd_credits(ctx, member: discord.Member = None):
+    target = member or ctx.author
+    user = get_user_data(target.id)
+    
+    embed = discord.Embed(
+        title=f"💰 رصيد {target.display_name}",
+        description=f"**{user['credits']}** كريدت",
+        color=discord.Color.green()
+    )
+    embed.set_thumbnail(url=target.display_avatar.url)
+    
+    await ctx.send(embed=embed)
+
+@bot.command(name="daily")
+async def cmd_daily(ctx):
+    user = get_user_data(ctx.author.id)
+    
+    # التحقق من آخر مكافأة
+    last_daily = user.get("last_daily", 0)
+    now = datetime.now().timestamp()
+    
+    if now - last_daily < 86400:
+        remaining = 86400 - (now - last_daily)
+        hours = int(remaining // 3600)
+        minutes = int((remaining % 3600) // 60)
+        await ctx.send(f"⏰ يمكنك الحصول على مكافأتك بعد {hours} ساعة و {minutes} دقيقة")
+        return
+    
+    reward = random.randint(50, 200)
+    user["credits"] += reward
+    user["last_daily"] = now
+    save_data(user_data)
+    
+    embed = discord.Embed(
+        title="📅 المكافأة اليومية",
+        description=f"✅ حصلت على **{reward}** كريدت!",
+        color=discord.Color.green()
+    )
+    embed.add_field(name="💳 الرصيد الحالي", value=f"{user['credits']} كريدت", inline=False)
+    
+    await ctx.send(embed=embed)
+
+@bot.command(name="warnings")
+async def cmd_warnings(ctx, member: discord.Member = None):
+    target = member or ctx.author
+    user_warnings = get_user_warnings(target.id)
+    user = get_user_data(target.id)
+    
+    embed = discord.Embed(
+        title=f"⚠️ تحذيرات {target.display_name}",
+        description=f"عدد التحذيرات: **{len(user_warnings)}/4**",
+        color=discord.Color.orange()
+    )
+    embed.set_thumbnail(url=target.display_avatar.url)
+    
+    if user_warnings:
+        for i, warning in enumerate(user_warnings[-4:], 1):
+            date = datetime.fromisoformat(warning['date']).strftime("%Y-%m-%d %H:%M")
+            embed.add_field(
+                name=f"تحذير #{i}",
+                value=f"**السبب:** {warning['reason']}\n**من:** <@{warning['moderator']}>\n**التاريخ:** {date}",
+                inline=False
+            )
+    else:
+        embed.add_field(name="✅", value="لا يوجد تحذيرات", inline=False)
+    
+    await ctx.send(embed=embed)
+
+@bot.command(name="warn")
+@commands.has_permissions(kick_members=True)
+async def cmd_warn(ctx, member: discord.Member, *, reason="لا يوجد سبب"):
+    if member.top_role >= ctx.author.top_role:
+        await ctx.send("❌ لا يمكن تحذير عضو أعلى منك!")
+        return
+    
+    user = get_user_data(member.id)
+    user["warnings"] += 1
+    add_warning(member.id, ctx.guild.id, reason, ctx.author.id)
+    
+    punishment = None
+    if user["warnings"] == 2:
+        await member.timeout(timedelta(minutes=10), reason="وصول لتحذيرين")
+        punishment = "⏱️ تايم اوت 10 دقائق"
+    elif user["warnings"] == 3:
+        await member.timeout(timedelta(minutes=30), reason="وصول لـ 3 تحذيرات")
+        punishment = "⏱️ تايم اوت 30 دقيقة"
+    elif user["warnings"] >= 4:
+        user["level"] = 1
+        user["xp"] = 0
+        user["warnings"] = 0
+        clear_warnings(member.id)
+        punishment = "🔄 تصفير المستوى والتحذيرات"
+    
+    save_data(user_data)
+    
+    embed = discord.Embed(
+        title="⚠️ تحذير جديد",
+        color=discord.Color.orange(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="📝 السبب", value=reason, inline=False)
+    embed.add_field(name="🔢 التحذيرات", value=f"`{user['warnings']}/4`", inline=True)
+    if punishment:
+        embed.add_field(name="⛔ العقوبة", value=punishment, inline=False)
+    
+    await ctx.send(embed=embed)
+
+@bot.command(name="unwarn")
+@commands.has_permissions(kick_members=True)
+async def cmd_unwarn(ctx, member: discord.Member):
+    user = get_user_data(member.id)
+    
+    if user["warnings"] > 0:
+        user["warnings"] -= 1
+        save_data(user_data)
+        
+        embed = discord.Embed(
+            title="✅ تم إزالة تحذير",
+            color=discord.Color.green(),
+            timestamp=datetime.now()
+        )
+        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+        embed.add_field(name="🔢 التحذيرات الحالية", value=f"`{user['warnings']}/4`", inline=False)
+        
+        await ctx.send(embed=embed)
+    else:
+        await ctx.send(f"❌ {member.mention} ليس لديه تحذيرات!")
+
+@bot.command(name="timeout")
+@commands.has_permissions(moderate_members=True)
+async def cmd_timeout(ctx, member: discord.Member, minutes: int, *, reason="لا يوجد سبب"):
+    if member.top_role >= ctx.author.top_role:
+        await ctx.send("❌ لا يمكن عمل تايم اوت لعضو أعلى منك!")
+        return
+    
+    await member.timeout(timedelta(minutes=minutes), reason=reason)
+    
+    embed = discord.Embed(
+        title="⏱️ تايم اوت",
+        color=discord.Color.orange(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="⏰ المدة", value=f"`{minutes}` دقيقة", inline=True)
+    embed.add_field(name="📝 السبب", value=reason, inline=False)
+    
+    await ctx.send(embed=embed)
+
+@bot.command(name="untimeout")
+@commands.has_permissions(moderate_members=True)
+async def cmd_untimeout(ctx, member: discord.Member):
+    await member.timeout(None)
+    
+    embed = discord.Embed(
+        title="✅ تم فك التايم اوت",
+        color=discord.Color.green(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    
+    await ctx.send(embed=embed)
+
+@bot.command(name="kick")
+@commands.has_permissions(kick_members=True)
+async def cmd_kick(ctx, member: discord.Member, *, reason="لا يوجد سبب"):
+    if member.top_role >= ctx.author.top_role:
+        await ctx.send("❌ لا يمكن طرد عضو أعلى منك!")
+        return
+    
+    await member.kick(reason=reason)
+    
+    embed = discord.Embed(
+        title="👢 تم الطرد",
+        color=discord.Color.orange(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="📝 السبب", value=reason, inline=False)
+    
+    await ctx.send(embed=embed)
+
+@bot.command(name="ban")
+@commands.has_permissions(ban_members=True)
+async def cmd_ban(ctx, member: discord.Member, *, reason="لا يوجد سبب"):
+    if member.top_role >= ctx.author.top_role:
+        await ctx.send("❌ لا يمكن حظر عضو أعلى منك!")
+        return
+    
+    await member.ban(reason=reason)
+    
+    embed = discord.Embed(
+        title="🔨 تم الحظر",
+        color=discord.Color.red(),
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="📝 السبب", value=reason, inline=False)
+    
+    await ctx.send(embed=embed)
+
+@bot.command(name="unban")
+@commands.has_permissions(ban_members=True)
+async def cmd_unban(ctx, user_id: int):
+    try:
+        user = await bot.fetch_user(user_id)
+        await ctx.guild.unban(user)
+        
+        embed = discord.Embed(
+            title="✅ تم فك الحظر",
+            description=f"تم فك حظر **{user.name}**",
+            color=discord.Color.green(),
+            timestamp=datetime.now()
+        )
+        await ctx.send(embed=embed)
+    except Exception as e:
+        await ctx.send(f"❌ خطأ: {e}")
+
+@bot.command(name="role")
+@commands.has_permissions(manage_roles=True)
+async def cmd_role(ctx, member: discord.Member, role: discord.Role):
+    if role in member.roles:
+        await member.remove_roles(role)
+        action = "إزالة"
+        color = discord.Color.red()
+    else:
+        await member.add_roles(role)
+        action = "إضافة"
+        color = discord.Color.green()
+    
+    embed = discord.Embed(
+        title=f"🎭 {action} الرول",
+        color=color,
+        timestamp=datetime.now()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="👤 العضو", value=member.mention, inline=True)
+    embed.add_field(name="🎭 الرول", value=role.mention, inline=True)
+    
+    await ctx.send(embed=embed)
+
+@bot.command(name="level_enable")
+@commands.has_permissions(administrator=True)
+async def cmd_level_enable(ctx, enabled: bool):
+    set_level_enabled(ctx.guild.id, enabled)
+    status = "✅ تم التفعيل" if enabled else "❌ تم التعطيل"
+    
+    embed = discord.Embed(
+        title="⚙️ نظام المستويات",
+        description=f"{status} بنجاح!",
+        color=discord.Color.green() if enabled else discord.Color.red()
+    )
+    await ctx.send(embed=embed)
+
+# ===== أمر مسح الشات (اللي طلبته) =====
+@bot.command(name="clear", aliases=["مسح", "delete", "purge"])
+@commands.has_permissions(manage_messages=True)
+async def cmd_clear(ctx, amount: int):
+    """مسح الرسائل من الشات"""
+    if amount <= 0:
+        await ctx.send("❌ أدخل رقماً أكبر من 0")
+        return
+    
+    if amount > 1000:
+        await ctx.send("❌ لا يمكن مسح أكثر من 1000 رسالة في المرة الواحدة")
+        return
+    
+    try:
+        # مسح الرسائل
+        deleted = await ctx.channel.purge(limit=amount + 1)  # +1 عشان تحسب أمر المسح نفسه
+        
+        # رسالة تأكيد (ستختفي بعد 3 ثواني)
+        confirm_msg = await ctx.send(f"✅ تم مسح {len(deleted)-1} رسالة")
+        await asyncio.sleep(3)
+        await confirm_msg.delete()
+        
+    except discord.Forbidden:
+        await ctx.send("❌ ليس لدي صلاحية لمسح الرسائل")
+    except Exception as e:
+        await ctx.send(f"❌ حدث خطأ: {e}")
+
+@bot.command(name="purge_user", aliases=["مسح_عضو"])
+@commands.has_permissions(manage_messages=True)
+async def cmd_purge_user(ctx, member: discord.Member, amount: int = 100):
+    """مسح رسائل عضو معين"""
+    if amount <= 0 or amount > 1000:
+        await ctx.send("❌ العدد يجب أن يكون بين 1 و 1000")
+        return
+    
+    def check(msg):
+        return msg.author == member
+    
+    try:
+        deleted = await ctx.channel.purge(limit=amount, check=check)
+        confirm_msg = await ctx.send(f"✅ تم مسح {len(deleted)} رسالة لـ {member.mention}")
+        await asyncio.sleep(3)
+        await confirm_msg.delete()
+    except Exception as e:
+        await ctx.send(f"❌ خطأ: {e}")
+
+# ===== أمر المزامنة =====
+@bot.command(name="sync")
+@commands.is_owner()
+async def sync(ctx):
+    """مزامنة أوامر السلالش"""
+    async with ctx.typing():
+        try:
+            # مسح الأوامر القديمة
+            bot.tree.clear_commands(guild=ctx.guild)
+            await bot.tree.sync(guild=ctx.guild)
+            
+            # تسجيل الأوامر الجديدة
+            bot.tree.copy_global_to(guild=ctx.guild)
+            synced = await bot.tree.sync(guild=ctx.guild)
+            
+            embed = discord.Embed(
+                title="✅ تمت المزامنة",
+                description=f"تمت مزامنة {len(synced)} أمر بنجاح",
+                color=discord.Color.green()
+            )
+            await ctx.send(embed=embed)
+        except Exception as e:
+            await ctx.send(f"❌ خطأ في المزامنة: {e}")
+
+@bot.command(name="clean_commands")
+@commands.is_owner()
+async def clean_commands(ctx):
+    """تنظيف الأوامر المكررة"""
+    async with ctx.typing():
+        try:
+            # مسح كل الأوامر
+            bot.tree.clear_commands(guild=None)
+            await bot.tree.sync()
+            
+            for guild in bot.guilds:
+                bot.tree.clear_commands(guild=guild)
+                await bot.tree.sync(guild=guild)
+            
+            embed = discord.Embed(
+                title="🧹 تم التنظيف",
+                description="تم مسح جميع الأوامر المكررة",
+                color=discord.Color.green()
+            )
+            await ctx.send(embed=embed)
+        except Exception as e:
+            await ctx.send(f"❌ خطأ: {e}")
+
+# ===== تشغيل البوت =====
+if __name__ == "__main__":
+    try:
+        print("🚀 جاري تشغيل البوت...")
+        keep_alive()
+        bot.run(TOKEN)
+    except Exception as e:
+        print(f"❌ خطأ في تشغيل البوت: {e}")
+        traceback.print_exc()
